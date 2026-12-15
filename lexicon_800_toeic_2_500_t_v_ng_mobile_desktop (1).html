@@ -1380,13 +1380,16 @@
       <!-- MODE B: QUIZ -->
       <div id="mode-quiz" style="display:none;">
         <div class="quiz-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:14px;">
-            <select id="q-style" class="chip-select" onchange="nextQuizQ()">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
+            <select id="q-style" class="chip-select" onchange="onQuizStyleChange()">
               <option value="en-vi">Anh → Việt</option>
               <option value="vi-en">Việt → Anh</option>
               <option value="listen">Nghe → Chọn nghĩa</option>
             </select>
-            <span class="mono" id="q-score" style="font-size:13px; color:var(--ink-2);">Đúng: 0 / 0</span>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span class="mono" id="q-counter" style="font-size:13px; color:var(--ink-3);">Câu 0/0</span>
+              <span class="mono" id="q-score" style="font-size:13px; color:var(--ink-2);">Đúng: 0 / 0</span>
+            </div>
           </div>
 
           <div id="q-prompt-area" style="padding:14px 0; border-top:1px solid var(--border);">
@@ -1410,9 +1413,12 @@
       <!-- MODE C: DICTATION -->
       <div id="mode-dict" style="display:none;">
         <div class="quiz-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
             <span class="mono" style="font-size:12px; color:var(--ink-3);">NGHE & GÕ CHÍNH TẢ</span>
-            <span class="mono" id="d-score" style="font-size:13px; color:var(--ink-2);">Đúng: 0 / 0</span>
+            <div style="display:flex; align-items:center; gap:10px;">
+              <span class="mono" id="d-counter" style="font-size:13px; color:var(--ink-3);">Từ 0/0</span>
+              <span class="mono" id="d-score" style="font-size:13px; color:var(--ink-2);">Đúng: 0 / 0</span>
+            </div>
           </div>
 
           <div style="text-align:center; padding:12px 0 18px;">
@@ -7828,10 +7834,32 @@ let practicePool = [];
 let fcDeck = [], fcIdx = 0, fcFlipped = false;
 
 // Quiz state
+let qDeck = [], qIdx = 0;
 let qCurr = null, qOpts = [], qAnswered = false, qRight = 0, qTotal = 0;
 
 // Dictation state
+let dDeck = [], dIdx = 0;
 let dCurr = null, dReveal = 0, dRight = 0, dTotal = 0;
+
+/** Returns a Fisher-Yates shuffled shallow copy of the array. */
+function shuffleArray(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/** Builds a non-repeating shuffled deck from practicePool, avoiding avoidId at index 0. */
+function buildShuffledDeck(avoidId = null) {
+  const deck = shuffleArray(practicePool);
+  if (deck.length > 1 && avoidId && deck[0].id === avoidId) {
+    const swapIdx = 1 + Math.floor(Math.random() * (deck.length - 1));
+    [deck[0], deck[swapIdx]] = [deck[swapIdx], deck[0]];
+  }
+  return deck;
+}
 
 function setPracticeMode(m) {
   practiceMode = m;
@@ -7840,8 +7868,8 @@ function setPracticeMode(m) {
   document.getElementById('mode-quiz').style.display = m === 'quiz' ? 'block' : 'none';
   document.getElementById('mode-dict').style.display = m === 'dict' ? 'block' : 'none';
   if (m === 'fc') renderFc();
-  if (m === 'quiz') nextQuizQ();
-  if (m === 'dict') nextDictWord(false);
+  if (m === 'quiz' && (!qCurr || qAnswered)) nextQuizQ();
+  if (m === 'dict' && !dCurr) nextDictWord(false);
 }
 
 function rebuildPracticePool() {
@@ -7859,16 +7887,14 @@ function rebuildPracticePool() {
 
   if (!practicePool.length) practicePool = [...VOCAB];
   nextFcSession();
+  nextQuizSession();
+  nextDictSession();
   if (practiceMode === 'quiz') nextQuizQ();
   if (practiceMode === 'dict') nextDictWord(false);
 }
 
 function nextFcSession() {
-  fcDeck = [...practicePool];
-  for (let i = fcDeck.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [fcDeck[i], fcDeck[j]] = [fcDeck[j], fcDeck[i]];
-  }
+  fcDeck = shuffleArray(practicePool);
   fcIdx = 0;
   fcFlipped = false;
   renderFc();
@@ -7966,16 +7992,33 @@ function rateFc(status) {
 })();
 
 // Quiz Logic
-function nextQuizQ() {
-  if (practicePool.length < 4) return;
-  qAnswered = false;
-  qCurr = practicePool[Math.floor(Math.random() * practicePool.length)];
-  const dist = VOCAB.filter(x => x.id !== qCurr.id).sort(() => Math.random() - 0.5).slice(0, 3);
-  qOpts = [qCurr, ...dist].sort(() => Math.random() - 0.5);
+/** Builds a non-repeating shuffled quiz deck from practicePool. */
+function nextQuizSession(avoidId = null) {
+  qDeck = buildShuffledDeck(avoidId);
+  qIdx = 0;
+  if (!avoidId) qCurr = null;
+}
 
+/** Picks count unique distractor words from VOCAB without sorting the full array. */
+function pickQuizDistractors(curr, count = 3) {
+  const pool = VOCAB.filter(x => x.id !== curr.id);
+  const picked = [];
+  for (let i = 0; i < count && i < pool.length; i++) {
+    const remaining = pool.length - i;
+    const idx = Math.floor(Math.random() * remaining);
+    picked.push(pool[idx]);
+    pool[idx] = pool[remaining - 1];
+  }
+  return picked;
+}
+
+function renderQuizQ() {
+  if (!qCurr) return;
   const style = document.getElementById('q-style').value;
   const wordEl = document.getElementById('q-word');
   const listenBtn = document.getElementById('q-listen-btn');
+
+  document.getElementById('q-counter').textContent = `Câu ${qIdx}/${qDeck.length}`;
 
   if (style === 'en-vi') {
     document.getElementById('q-sub').textContent = `Chọn nghĩa tiếng Việt (${qCurr.pos})`;
@@ -8000,6 +8043,26 @@ function nextQuizQ() {
   `).join('');
 
   document.getElementById('q-fb').style.display = 'none';
+}
+
+function onQuizStyleChange() {
+  if (qCurr && !qAnswered) renderQuizQ();
+  else nextQuizQ();
+}
+
+function nextQuizQ() {
+  if (!practicePool.length || VOCAB.length < 4) return;
+  if (!qDeck.length) {
+    nextQuizSession();
+  } else if (qIdx >= qDeck.length) {
+    nextQuizSession(qCurr ? qCurr.id : null);
+    showToast('Đã hoàn thành 1 vòng — trộn lại bộ câu hỏi');
+  }
+
+  qAnswered = false;
+  qCurr = qDeck[qIdx++];
+  qOpts = shuffleArray([qCurr, ...pickQuizDistractors(qCurr, 3)]);
+  renderQuizQ();
 }
 
 function speakQuizWord() { if (qCurr) speak(qCurr.word); }
@@ -8031,10 +8094,25 @@ function answerQuiz(id, btn) {
 }
 
 // Dictation Logic
+/** Builds a non-repeating shuffled dictation deck from practicePool. */
+function nextDictSession(avoidId = null) {
+  dDeck = buildShuffledDeck(avoidId);
+  dIdx = 0;
+  if (!avoidId) dCurr = null;
+}
+
 function nextDictWord(autoSpeak) {
   if (!practicePool.length) return;
-  dCurr = practicePool[Math.floor(Math.random() * practicePool.length)];
+  if (!dDeck.length) {
+    nextDictSession();
+  } else if (dIdx >= dDeck.length) {
+    nextDictSession(dCurr ? dCurr.id : null);
+    showToast('Đã hoàn thành 1 vòng — trộn lại bộ từ nghe chép');
+  }
+
+  dCurr = dDeck[dIdx++];
   dReveal = 0;
+  document.getElementById('d-counter').textContent = `Từ ${dIdx}/${dDeck.length}`;
   document.getElementById('d-meaning').textContent = `${dCurr.meaning} (${dCurr.pos})`;
   document.getElementById('d-hint').textContent = `${dCurr.word.length} ký tự`;
   const inp = document.getElementById('d-input');
